@@ -22,7 +22,7 @@ Außerdem ist eine Update-URL hinterlegt, damit installierte Versionen automatis
 - Alte Links mit `/anime/stream/...` werden weiterhin erkannt.
 
 ### Installation
-Diese vorbereitete ZIP-Datei ist **für Firefox** gedacht (ab Firefox 142). Du installierst die `.xpi` über
+Diese vorbereitete XPI-Datei ist **für Firefox** gedacht (ab Firefox 142). Du installierst die `.xpi` über
 `about:addons` → Zahnrad-Menü → „Add-on aus Datei installieren".
 
 > **Hinweis:** Die neu gebaute `.xpi` ist unsigniert. Für eine dauerhafte Installation muss sie wie bisher
@@ -38,15 +38,6 @@ Die Erweiterung prüft automatisch diese Update-Datei:
 https://cdn.jsdelivr.net/gh/Hizombry/AniListSync@master/updates.json
 ```
 
-Damit ein Update funktioniert, müssen `updates.json` und die passende `.xpi` im Repository
-`https://github.com/Hizombry/AniListSync` (Branch `master`) liegen. Bei einer neuen Version:
-
-1. `manifest.json` → `version` erhöhen (z. B. `1.7.1`).
-2. Neue `.xpi` bauen, über AMO signieren lassen und die **signierte** Datei als `AniListSync.xpi` ins Repository legen.
-3. In `updates.json` die neue Version und den `update_link` eintragen.
-
 Manuell lässt sich die neueste Version jederzeit über das Popup („Update herunterladen") oder direkt über
 `https://cdn.jsdelivr.net/gh/Hizombry/AniListSync@master/AniListSync.xpi` herunterladen.
 
-> Wenn die Erweiterung stattdessen bei AMO veröffentlicht wird, entferne `browser_specific_settings.gecko.update_url`
-> aus der `manifest.json` – dann übernimmt AMO die Updates.
