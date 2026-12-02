@@ -19,7 +19,7 @@ function awStyleButton(el, floating) {
   el.style.cssText = `
     display:inline-flex; align-items:center; justify-content:center; gap:6px;
     height:35px; padding:0 16px; border-radius:4px; cursor:pointer;
-    background:#e8590c; color:#fff; font-size:13px; font-weight:600;
+    background:#637cf9; color:#fff; font-size:13px; font-weight:600;
     font-family:Overpass, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     text-decoration:none; white-space:nowrap; line-height:1; margin-left:10px;
     ${floating ? "position:fixed; bottom:20px; left:20px; z-index:99999; margin-left:0; box-shadow:0 4px 14px rgba(0,0,0,.4);" : ""}

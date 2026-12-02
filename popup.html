@@ -26,6 +26,13 @@
       color: #58a6ff;
     }
 
+    .header img {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+
     .header span {
       font-size: 20px;
     }
@@ -120,11 +127,29 @@
     }
 
     a:hover { text-decoration: underline; }
+
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 12px;
+      font-size: 11px;
+      color: #8b949e;
+    }
+
+    .footer img {
+      width: 16px;
+      height: 16px;
+      border-radius: 3px;
+      vertical-align: -3px;
+      margin-right: 4px;
+    }
   </style>
 </head>
 <body>
 <div class="header">
-  <span>🎌</span>
+  <img src="icons/icon48.png" alt="AniWorld" />
   <h1>AniWorld → AniList Tracker</h1>
 </div>
 
@@ -143,6 +168,12 @@
   ⏱ Trackt nach <strong>2:30 Minuten</strong> auf einer Episode-Seite.<br>
   Tipp: Nach dem Login kannst du auch die komplette Adresse aus der Adressleiste einfügen.
 </p>
+
+<div class="footer">
+  <span><img src="icons/icon16.png" alt="" />v<span id="version">–</span></span>
+  <a href="https://cdn.jsdelivr.net/gh/Hizombry/AniListSync@master/AniListSync.xpi"
+     target="_blank" rel="noopener noreferrer">Update herunterladen</a>
+</div>
 
 <script src="popup.js"></script>
 </body>
