@@ -13,6 +13,7 @@ let resolvedMedia = null;      // { id, episode } – aufgelöster AniList-Eintr
 let scoreFormat = "POINT_10";  // Score-Format des AniList-Nutzers
 let infoRequestSeq = 0;        // verwirft veraltete Antworten bei schnellem Seitenwechsel
 let lastInfoError = "";
+let infoSettled = false;       // AniList-Antwort verarbeitet (für Re-Injection nach DOM-Updates)
 
 // ─────────────────────────────────────────────
 // URL parsen
@@ -32,11 +33,28 @@ function slugToTitle(slug) {
   return slug.split("-").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
 }
 
-// Titel von der Seite (mit korrekter Zeichensetzung); Selektor ggf. an AniWorld anpassen
+// Titel von der Seite (mit korrekter Zeichensetzung).
+// Neues AniWorld-Design (2026): Serientitel steht im Breadcrumb bzw. in der Hero-Überschrift.
 function readPageTitle() {
   try {
-    const el = document.querySelector(".series-title h1 span, .series-title h1");
-    return el?.textContent?.trim() || "";
+    const candidates = [
+      document.querySelector(".breadcrumb .show-name a"),
+      document.querySelector(".series-hero__title"),
+      document.querySelector(".episode-title__context"),
+    ];
+    for (const el of candidates) {
+      let text = el?.textContent?.replace(/\s+/g, " ").trim();
+      if (!text || /^staffel\b/i.test(text)) continue;
+      // Fallback-Kontext ("Serie · Staffel 1 · Episode 1") auf den Serientitel kürzen
+      if (el.classList?.contains("episode-title__context")) {
+        text = text.replace(/\s*[·•|–-]?\s*(Staffel|Episode|Film)\s+\d+.*$/i, "").trim();
+      }
+      if (text) return text;
+    }
+
+    const og = document.querySelector('meta[property="og:title"]')?.getAttribute("content") || "";
+    const cleaned = og.replace(/\s*(Staffel|Episode|Film)\s+\d+.*$/i, "").replace(/\s*\|\s*AniWorld\s*$/i, "").trim();
+    return cleaned;
   } catch { return ""; }
 }
 
@@ -45,44 +63,65 @@ function titlesFor(slug) {
   return { title: readPageTitle() || slugTitle, altTitle: slugTitle };
 }
 
+// Neues URL-Schema seit dem AniWorld-Redesign:
+//   /anime/[slug]/staffel-[n]/episode-[m]
+// Alte Links (/anime/stream/...) werden weiterhin erkannt.
 function parseAniWorldURL(url) {
   const match = url.match(
-      /aniworld\.to\/anime\/stream\/([^/]+)\/staffel-(\d+)\/episode-(\d+)/
+      /aniworld\.to\/anime\/(?:stream\/)?([^/]+)\/staffel-(\d+)\/episode-(\d+)/
   );
   if (!match) return null;
-  const slug = match[1];
-  const season = parseInt(match[2]);
-  const episode = parseInt(match[3]);
-  return { slug, ...titlesFor(slug), season, episode, pageType: "episode" };
+  const slug = decodeURIComponent(match[1]);
+  const season = parseInt(match[2], 10);
+  const episode = parseInt(match[3], 10);
+  return {
+    slug, ...titlesFor(slug), season, episode,
+    pageType: season === 0 ? "film" : "episode",
+  };
 }
 
-// Filmseite: /anime/stream/[slug]/filme/film-[n]
+// Alte Filmseite: /anime/stream/[slug]/filme/film-[n]
+// (Filme liegen im neuen Design unter /anime/[slug]/staffel-0/episode-[n])
 function parseAniWorldFilmURL(url) {
-  const match = url.match(/aniworld\.to\/anime\/stream\/([^/]+)\/filme\/film-(\d+)/);
+  const match = url.match(/aniworld\.to\/anime\/(?:stream\/)?([^/]+)\/filme\/film-(\d+)/);
   if (!match) return null;
-  const slug = match[1];
+  const slug = decodeURIComponent(match[1]);
   return { slug, ...titlesFor(slug), season: 0, episode: parseInt(match[2], 10), pageType: "film" };
 }
 
-// Erkennt Staffel-Seite: /anime/stream/[slug]/staffel-[n]
-// oder Anime-Hauptseite: /anime/stream/[slug]
+// Erkennt Staffel-Seite: /anime/[slug]/staffel-[n]
+// oder Anime-Hauptseite: /anime/[slug]
 function parseAniWorldOverviewURL(url) {
-  // Staffel-Seite
+  // Staffel-Seite (staffel-0 ist die Film-Übersicht)
   const seasonMatch = url.match(
-      /aniworld\.to\/anime\/stream\/([^/]+)\/staffel-(\d+)\/?(?:\?.*)?$/
+      /aniworld\.to\/anime\/(?:stream\/)?([^/]+)\/staffel-(\d+)\/?(?:[?#].*)?$/
   );
   if (seasonMatch) {
-    const slug = seasonMatch[1];
-    const season = parseInt(seasonMatch[2]);
-    return { slug, ...titlesFor(slug), season, episode: null, pageType: "season" };
+    const slug = decodeURIComponent(seasonMatch[1]);
+    const season = parseInt(seasonMatch[2], 10);
+    const filmOverview = season === 0;
+    return {
+      slug, ...titlesFor(slug),
+      season: filmOverview ? 1 : season,
+      episode: null, pageType: "season",
+    };
+  }
+
+  // Alte Film-Übersicht: /anime/stream/[slug]/filme
+  const oldFilms = url.match(
+      /aniworld\.to\/anime\/(?:stream\/)?([^/]+)\/filme\/?(?:[?#].*)?$/
+  );
+  if (oldFilms) {
+    const slug = decodeURIComponent(oldFilms[1]);
+    return { slug, ...titlesFor(slug), season: 1, episode: null, pageType: "season" };
   }
 
   // Anime-Hauptseite
   const animeMatch = url.match(
-      /aniworld\.to\/anime\/stream\/([^/]+)\/?(?:\?.*)?$/
+      /aniworld\.to\/anime\/(?:stream\/)?([^/]+)\/?(?:[?#].*)?$/
   );
   if (animeMatch) {
-    const slug = animeMatch[1];
+    const slug = decodeURIComponent(animeMatch[1]);
     return { slug, ...titlesFor(slug), season: 1, episode: null, pageType: "anime" };
   }
 
@@ -271,7 +310,7 @@ function injectAniListBar(info, anime) {
   bar.id = "al-bar";
   bar.style.cssText = `
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
     background: #161b22;
     border: 1px solid #30363d;
     border-radius: 6px;
@@ -550,31 +589,35 @@ function closeAllBarPopups() {
 }
 
 function insertBarIntoPage(bar) {
-  // Selektoren für Episode-Seiten
+  // Selektoren für Episode-Seiten (neues Design zuerst)
   const episodeSelectors = [
-    ".hosterSite",
-    "#streamLinks",
-    ".episodesList",
-    "h2.seasonEpisodeTitle",
-    ".hosterSiteDirectNav",
-    ".tabsContainer",
-    ".series-container",
-    "#stream",
+    "#episode-links",
+    ".host-bar",
+    ".player-wrap",
+    "h1.episode-title",
+    "#episode-nav",
+    ".episode-section",
   ];
 
-  // Selektoren für Übersichts-/Staffelseiten
+  // Selektoren für Übersichts-/Staffelseiten (neues Design zuerst)
   const overviewSelectors = [
-    ".seriesContentBox",
+    "#season-nav",
+    ".episode-section",
     ".series-details",
-    ".seasonsList",
-    ".episodes",
-    "#seasonEpisodesList",
-    ".seriesCover",
-    ".seriesDescription",
-    ".coverWrapper",
+    ".series-hero__body",
+    ".series-cta",
+    ".series-hero",
   ];
 
-  const allSelectors = [...episodeSelectors, ...overviewSelectors];
+  // Alte Selektoren als Fallback (falls AniWorld zwischenzeitlich zurückwechselt)
+  const legacySelectors = [
+    ".hosterSite", "#streamLinks", ".episodesList", "h2.seasonEpisodeTitle",
+    ".hosterSiteDirectNav", ".tabsContainer", ".seriesContentBox", ".series-details",
+    ".seasonsList", ".episodes", "#seasonEpisodesList", ".seriesCover",
+    ".seriesDescription", ".coverWrapper", "#stream", ".series-container",
+  ];
+
+  const allSelectors = [...episodeSelectors, ...overviewSelectors, ...legacySelectors];
 
   for (const sel of allSelectors) {
     const el = document.querySelector(sel);
@@ -615,16 +658,33 @@ async function fetchText(path) {
   return res.text();
 }
 
+// Verschiedene URL-Schemata durchprobieren (neu zuerst, alt als Fallback)
+async function fetchTextAny(paths) {
+  let lastError = null;
+  for (const path of paths) {
+    try { return await fetchText(path); } catch (e) { lastError = e; }
+  }
+  throw lastError || new Error("Seite nicht erreichbar");
+}
+
 // Höchste Episodennummer einer AniWorld-Staffel (null = unbekannt)
 async function getSeasonEpisodeCount(slug, n) {
-  const key = `aw:count:${slug}:${n}`;
+  const key = `aw:count:v2:${slug}:${n}`;
   const cached = await cacheGet(key);
   if (cached) return cached;
 
-  const html = await fetchText(`/anime/stream/${slug}/staffel-${n}`);
-  const re = new RegExp(`/anime/stream/${escapeRegExp(slug)}/staffel-${n}/episode-(\\d+)`, "g");
+  const html = await fetchTextAny([
+    `/anime/${slug}/staffel-${n}`,
+    `/anime/stream/${slug}/staffel-${n}`,
+  ]);
+  const patterns = [
+    new RegExp(`/anime/${escapeRegExp(slug)}/staffel-${n}/episode-(\\d+)`, "g"),
+    new RegExp(`/anime/stream/${escapeRegExp(slug)}/staffel-${n}/episode-(\\d+)`, "g"),
+  ];
   let max = 0;
-  for (const m of html.matchAll(re)) max = Math.max(max, parseInt(m[1], 10));
+  for (const re of patterns) {
+    for (const m of html.matchAll(re)) max = Math.max(max, parseInt(m[1], 10));
+  }
   if (!max) return null;
 
   await cacheSet(key, max);
@@ -643,26 +703,56 @@ async function getPriorEpisodes(slug, season) {
 }
 
 // Filmliste: { count, titles: { [filmNr]: [Titel…] } }
+// Neues Design: /anime/[slug]/staffel-0 (Episodentabelle mit Filmtiteln)
 async function getFilmList(slug) {
-  const key = `aw:films:${slug}`;
+  const key = `aw:films:v2:${slug}`;
   const cached = await cacheGet(key);
   if (cached) return cached;
 
-  const html = await fetchText(`/anime/stream/${slug}/filme`);
+  let html;
+  try {
+    html = await fetchText(`/anime/${slug}/staffel-0`);
+  } catch {
+    html = await fetchText(`/anime/stream/${slug}/filme`);
+  }
   const doc = new DOMParser().parseFromString(html, "text/html");
   const titles = {};
   let count = 0;
 
-  doc.querySelectorAll(`a[href*="/${slug}/filme/film-"]`).forEach(a => {
-    const m = (a.getAttribute("href") || "").match(/\/filme\/film-(\d+)/);
+  const addTitle = (n, values) => {
+    const list = values
+      .map(v => String(v || "").replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    if (!list.length) return;
+    titles[n] = [...new Set([...(titles[n] || []), ...list])];
+  };
+
+  // Neue Episodentabelle (staffel-0)
+  doc.querySelectorAll(".episode-row").forEach(row => {
+    const links = [...row.querySelectorAll("a[href]")].map(a => a.getAttribute("href") || "").join(" ");
+    const hay = `${row.getAttribute("onclick") || ""} ${links}`;
+    const m = hay.match(/\/staffel-0\/episode-(\d+)/) || hay.match(/\/filme\/film-(\d+)/);
     if (!m) return;
     const n = parseInt(m[1], 10);
     count = Math.max(count, n);
-    const parts = [...a.querySelectorAll("strong, span, small, i")]
-      .map(e => e.textContent.replace(/\s+/g, " ").trim());
-    parts.push(a.textContent.replace(/\s+/g, " ").trim());
-    titles[n] = [...new Set([...(titles[n] || []), ...parts.filter(Boolean)])];
+    const ger = row.querySelector(".episode-title-ger");
+    const eng = row.querySelector(".episode-title-eng");
+    addTitle(n, [ger?.textContent, ger?.title, eng?.textContent, eng?.title]);
   });
+
+  // Fallback für die alte Filme-Seite
+  if (!count) {
+    doc.querySelectorAll(`a[href*="/filme/film-"]`).forEach(a => {
+      const m = (a.getAttribute("href") || "").match(/\/filme\/film-(\d+)/);
+      if (!m) return;
+      const n = parseInt(m[1], 10);
+      count = Math.max(count, n);
+      const parts = [...a.querySelectorAll("strong, span, small, i")]
+        .map(e => e.textContent.replace(/\s+/g, " ").trim());
+      parts.push(a.textContent.replace(/\s+/g, " ").trim());
+      addTitle(n, parts);
+    });
+  }
 
   if (!count) return null;
   const data = { count, titles };
@@ -692,6 +782,7 @@ function fetchAndRenderAll(info) {
   const seq = ++infoRequestSeq;
   resolvedMedia = null;
   lastInfoError = "";
+  infoSettled = false;
 
   const container = document.getElementById("at-info-content");
   if (container) {
@@ -724,6 +815,7 @@ function fetchAndRenderAll(info) {
           if (response && !response.success) lastInfoError = response.error || "";
           else if (response?.success && !response.anime) lastInfoError = response.reason || "";
 
+          infoSettled = true;
           renderBadgeAnimeInfo(cachedAnimeData);
           tryInjectBar(info, cachedAnimeData, 20);
         }
@@ -733,8 +825,16 @@ function fetchAndRenderAll(info) {
 
 function tryInjectBar(info, anime, retries) {
   if (info !== currentAnimeInfo) return;   // veralteter Retry nach Seitenwechsel
-  const episodeFound = [".hosterSite","#streamLinks",".episodesList","h2.seasonEpisodeTitle",".hosterSiteDirectNav",".tabsContainer"].some(sel => document.querySelector(sel));
-  const overviewFound = [".seriesContentBox",".series-details",".seasonsList",".episodes","#seasonEpisodesList",".seriesCover",".seriesDescription",".coverWrapper"].some(sel => document.querySelector(sel));
+  const episodeFound = [
+    "#episode-links", ".host-bar", ".player-wrap", "h1.episode-title",
+    "#episode-nav", ".episode-section", ".hosterSite", "#streamLinks",
+    ".episodesList", "h2.seasonEpisodeTitle", ".hosterSiteDirectNav", ".tabsContainer",
+  ].some(sel => document.querySelector(sel));
+  const overviewFound = [
+    "#season-nav", ".episode-section", ".series-details", ".series-hero__body",
+    ".series-cta", ".series-hero__title", ".seriesContentBox", ".seasonsList",
+    ".episodes", "#seasonEpisodesList", ".seriesCover", ".seriesDescription", ".coverWrapper",
+  ].some(sel => document.querySelector(sel));
 
   if (episodeFound || overviewFound || retries <= 0) {
     injectAniListBar(info, anime);
@@ -916,30 +1016,39 @@ function init() {
   document.addEventListener("click", closeAllBarPopups);
 
   urlCheckInterval = setInterval(() => {
-    if (window.location.href !== currentUrl) {
-      currentUrl = window.location.href;
-
-      // 1. Episodenseite hat Vorrang
-      const episodeInfo = parseAniWorldURL(currentUrl) || parseAniWorldFilmURL(currentUrl);
-      if (episodeInfo) {
-        startTracking(episodeInfo);
-        return;
+    if (window.location.href === currentUrl) {
+      // Das neue AniWorld-Design rendert Teile der Seite per JS neu.
+      // Falls die Leiste dabei entfernt wurde, setzen wir sie wieder ein.
+      if (currentAnimeInfo && infoSettled && !document.getElementById("al-bar")) {
+        injectAniListBar(currentAnimeInfo, cachedAnimeData);
       }
-
-      // 2. Übersichts- oder Staffelseite
-      const overviewInfo = parseAniWorldOverviewURL(currentUrl);
-      if (overviewInfo) {
-        startOverviewMode(overviewInfo);
-        return;
-      }
-
-      // 3. Andere Seite → alles ausblenden
-      clearInterval(countdownInterval);
-      const badge = document.getElementById("anilist-tracker-container");
-      if (badge) badge.style.display = "none";
-      const bar = document.getElementById("al-bar");
-      if (bar) bar.remove();
+      return;
     }
+
+    currentUrl = window.location.href;
+
+    // 1. Episodenseite hat Vorrang
+    const episodeInfo = parseAniWorldURL(currentUrl) || parseAniWorldFilmURL(currentUrl);
+    if (episodeInfo) {
+      startTracking(episodeInfo);
+      return;
+    }
+
+    // 2. Übersichts- oder Staffelseite
+    const overviewInfo = parseAniWorldOverviewURL(currentUrl);
+    if (overviewInfo) {
+      startOverviewMode(overviewInfo);
+      return;
+    }
+
+    // 3. Andere Seite → alles ausblenden
+    clearInterval(countdownInterval);
+    currentAnimeInfo = null;
+    infoSettled = false;
+    const badge = document.getElementById("anilist-tracker-container");
+    if (badge) badge.style.display = "none";
+    const bar = document.getElementById("al-bar");
+    if (bar) bar.remove();
   }, 1000);
 }
 

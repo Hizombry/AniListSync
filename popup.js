@@ -7,6 +7,11 @@ const toggleBtn  = document.getElementById("toggleBtn");
 const CLIENT_ID = "38398";
 let statusTimer = null;
 
+const versionEl = document.getElementById("version");
+if (versionEl) {
+  versionEl.textContent = chrome.runtime.getManifest().version;
+}
+
 document.getElementById("loginBtn").addEventListener("click", () => {
   const url = `https://anilist.co/api/v2/oauth/authorize?client_id=${CLIENT_ID}&response_type=token`;
   chrome.tabs.create({ url });

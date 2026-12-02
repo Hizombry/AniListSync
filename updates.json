@@ -1,0 +1,17 @@
+{
+  "addons": {
+    "AniListSync@hizombry.com": {
+      "updates": [
+        {
+          "version": "1.7.0",
+          "update_link": "https://cdn.jsdelivr.net/gh/Hizombry/AniListSync@master/AniListSync.xpi",
+          "applications": {
+            "gecko": {
+              "strict_min_version": "142.0"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

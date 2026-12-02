@@ -543,32 +543,50 @@ async function findRootAndPrior(media) {
   return { root: cur, prior: isSeries ? prior : null, isSeries };
 }
 
-// AniWorld-Suche (POST /ajax/search, Antwort: JSON-Liste mit link + title)
+// AniWorld-Suche (neues Design: GET /suche?term=…, Ergebnis ist HTML)
+function decodeHtmlEntities(str) {
+  return String(str || "")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)));
+}
+
 async function awSearch(keyword) {
-  const r = await fetch(`${AW_ORIGIN}/ajax/search`, {
-    method: "POST",
-    headers: {
-      "X-Requested-With": "XMLHttpRequest",
-      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-      Accept: "application/json, text/javascript, */*",
-    },
-    body: new URLSearchParams({ keyword }).toString(),
+  const url = `${AW_ORIGIN}/suche?term=${encodeURIComponent(keyword)}`;
+  const r = await fetch(url, {
+    headers: { Accept: "text/html,application/xhtml+xml" },
   });
   if (!r.ok) throw new Error(`AniWorld HTTP ${r.status}`);
 
-  let list;
-  try { list = JSON.parse(await r.text()); } catch { return []; }
-  if (!Array.isArray(list)) return [];
-
+  const html = await r.text();
   const seen = new Set();
   const out = [];
-  for (const it of list) {
-    const m = String(it?.link || "").match(/anime\/stream\/([^/?#]+)/);
-    if (!m || /episode-/.test(String(it.link)) || seen.has(m[1])) continue;
-    seen.add(m[1]);
-    const title = String(it.title || it.name || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-    out.push({ slug: m[1], title });
+
+  // Serienkarten im Suchergebnis: <a href="/anime/slug" class="d-block show-cover"> … <h6 title="Titel">
+  const cardRe = /<div class="card cover-card[\s\S]*?<a\s+href="\/anime\/([^"\/]+)"[^>]*>[\s\S]*?<h6[^>]*title="([^"]*)"[^>]*>/g;
+  for (const m of html.matchAll(cardRe)) {
+    const slug = m[1];
+    if (seen.has(slug)) continue;
+    seen.add(slug);
+    out.push({ slug, title: decodeHtmlEntities(m[2]) });
   }
+
+  // Fallback, falls sich nur die Karten-Klasse ändert
+  if (!out.length) {
+    const fallbackRe = /<a\s+href="\/anime\/([^"\/]+)"[^>]*class="d-block show-cover"[\s\S]*?<h6[^>]*>([\s\S]*?)<\/h6>/g;
+    for (const m of html.matchAll(fallbackRe)) {
+      const slug = m[1];
+      if (seen.has(slug)) continue;
+      seen.add(slug);
+      const title = decodeHtmlEntities(m[2].replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+      out.push({ slug, title });
+    }
+  }
+
   return out;
 }
 
@@ -602,16 +620,30 @@ async function awFindSeries(root) {
 
 // Höchste Episodennummer einer AniWorld-Staffel (null = Staffel existiert nicht)
 async function awSeasonCount(slug, n) {
-  const key = `aw:count:${slug}:${n}`;           // gleicher Schlüssel wie content.js
+  const key = `aw:count:v2:${slug}:${n}`;
   const cached = await awCacheGet(key);
   if (cached) return cached;
 
-  const r = await fetch(`${AW_ORIGIN}/anime/stream/${slug}/staffel-${n}`);
-  if (!r.ok) return null;
-  const html = await r.text();
-  const re = new RegExp(`/anime/stream/${slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/staffel-${n}/episode-(\\d+)`, "g");
+  let html = null;
+  const urls = [
+    `${AW_ORIGIN}/anime/${slug}/staffel-${n}`,
+    `${AW_ORIGIN}/anime/stream/${slug}/staffel-${n}`,
+  ];
+  for (const url of urls) {
+    const r = await fetch(url);
+    if (r.ok) { html = await r.text(); break; }
+  }
+  if (!html) return null;
+
+  const esc = slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const patterns = [
+    new RegExp(`/anime/${esc}/staffel-${n}/episode-(\\d+)`, "g"),
+    new RegExp(`/anime/stream/${esc}/staffel-${n}/episode-(\\d+)`, "g"),
+  ];
   let max = 0;
-  for (const m of html.matchAll(re)) max = Math.max(max, parseInt(m[1], 10));
+  for (const re of patterns) {
+    for (const m of html.matchAll(re)) max = Math.max(max, parseInt(m[1], 10));
+  }
   if (!max) return null;
 
   await awCacheSet(key, max);
@@ -634,11 +666,11 @@ async function awResolveSeason(slug, prior) {
 async function handleFindAniWorld({ mediaId }) {
   if (!mediaId) return { success: false, error: "Anime-ID fehlt" };
 
-  const key = `al2aw:${mediaId}`;
+  const key = `al2aw:v2:${mediaId}`;
   const cached = await awCacheGet(key);
   if (cached) return { success: true, found: true, ...cached };
 
-  const missKey = `al2aw:miss:${mediaId}`;
+  const missKey = `al2aw:v2:miss:${mediaId}`;
   const miss = await awCacheGet(missKey, AW_MISS_TTL_MS);
   if (miss) return { success: true, found: false, ...miss };
 
@@ -649,18 +681,18 @@ async function handleFindAniWorld({ mediaId }) {
   const series = await awFindSeries(root);
   if (!series) {
     const q = media.title?.english || media.title?.romaji || "";
-    const missData = { searchUrl: `${AW_ORIGIN}/search?q=${encodeURIComponent(q)}` };
+    const missData = { searchUrl: `${AW_ORIGIN}/suche?term=${encodeURIComponent(q)}` };
     await awCacheSet(missKey, missData);
     return { success: true, found: false, ...missData };
   }
 
-  const base = `${AW_ORIGIN}/anime/stream/${series.slug}`;
+  const base = `${AW_ORIGIN}/anime/${series.slug}`;
   let data;
   if (isSeries) {
     const season = await awResolveSeason(series.slug, prior || 0);
     data = { url: `${base}/staffel-${season}`, slug: series.slug, season, kind: "season" };
   } else {
-    data = { url: `${base}/filme`, slug: series.slug, season: null, kind: "film" };
+    data = { url: `${base}/staffel-0`, slug: series.slug, season: 0, kind: "film" };
   }
 
   await awCacheSet(key, data);
